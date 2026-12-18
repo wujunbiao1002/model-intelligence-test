@@ -145,7 +145,7 @@ async function main() {
   }
   console.log('Model Intelligence Test: http://127.0.0.1:' + port + '/model-intelligence-test/');
   console.log('API upstream: ' + UPSTREAM + ' (Bearer authentication required)');
-  console.log('Use a fresh login link with the origin changed to the local address.');
+  console.log('Login requires TokenHub storage on the same origin. Local preview uses separate browser storage.');
   const stop = () => { server.close(); server.closeAllConnections(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

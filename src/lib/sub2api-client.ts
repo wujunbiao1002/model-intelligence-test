@@ -1,25 +1,42 @@
 import type { Sub2ApiKeyOption, Sub2ApiModelOption, Sub2ApiUser } from '@/types';
-import { clearAuthToken, LoginRequiredError, MissingLoginCredentialsError, readCredentials, takeUrlCredentials, validateCredentials } from '@/lib/url-auth';
-import type { LoginCredentials } from '@/lib/url-auth';
+import { LoginRequiredError, matchesHost, readHostLogin, type HostLogin } from '@/lib/url-auth';
 
 export interface Sub2ApiSession {
-  authenticated: boolean;
-  user?: Sub2ApiUser;
-  keys?: Sub2ApiKeyOption[];
+  user: Sub2ApiUser;
+  keys: Sub2ApiKeyOption[];
+  signal: AbortSignal;
 }
 
 export const AUTH_INVALIDATED = 'model-intelligence-test-auth-invalidated';
-let verifiedSession: Sub2ApiSession | null = null;
-let initialization: Promise<Sub2ApiSession> | null = null;
+let verifiedSession: Sub2ApiSession | undefined;
+let currentLogin: HostLogin | undefined;
+let controller = new AbortController();
 
-export function invalidateSub2ApiSession(): void {
-  verifiedSession = null;
-  initialization = null;
-  clearAuthToken();
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(AUTH_INVALIDATED));
+export function resetSession(): void {
+  controller.abort();
+  controller = new AbortController();
+  currentLogin = undefined;
+  verifiedSession = undefined;
 }
 
-async function requestJson<T>(path: string, token: string, loginToken = true): Promise<T> {
+function invalidate(): void {
+  resetSession();
+  window.dispatchEvent(new Event(AUTH_INVALIDATED));
+}
+
+export function sameHost(): boolean {
+  return !!currentLogin && matchesHost(currentLogin);
+}
+
+function assertCurrent(login: HostLogin, signal: AbortSignal): void {
+  signal.throwIfAborted();
+  if (!matchesHost(login)) {
+    if (verifiedSession) invalidate();
+    throw new LoginRequiredError('登录用户已变更，请重新验证');
+  }
+}
+
+async function requestJson<T>(path: string, token: string, signal: AbortSignal, loginToken = true): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -28,13 +45,14 @@ async function requestJson<T>(path: string, token: string, loginToken = true): P
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
       redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     });
   } catch {
     throw new Error('无法连接服务（' + path.split('?')[0] + '），请检查网络后重试');
   }
+  signal.throwIfAborted();
   if (response.status === 401 && loginToken) {
-    if (readCredentials()?.token === token) invalidateSub2ApiSession();
+    if (verifiedSession) invalidate();
     throw new LoginRequiredError();
   }
   if (!response.ok) {
@@ -47,36 +65,27 @@ async function requestJson<T>(path: string, token: string, loginToken = true): P
   }
 }
 
-function assertCurrent(value: LoginCredentials): void {
-  if (readCredentials()?.token !== value.token || readCredentials()?.userId !== value.userId) {
-    throw new LoginRequiredError('登录用户已变更，请刷新页面');
-  }
-  try { validateCredentials(value); } catch (error) {
-    invalidateSub2ApiSession();
-    throw error;
-  }
-}
-
 interface KeyRecord { id: number; name?: string; key?: string; status?: string; user_id?: number; group?: { name?: string } }
 
-export async function getSub2ApiSession(): Promise<Sub2ApiSession> {
-  const value = readCredentials();
-  if (!value) throw new MissingLoginCredentialsError();
-  assertCurrent(value);
-  verifiedSession = null;
-  const profile = await requestJson<{ data?: Sub2ApiUser } & Partial<Sub2ApiUser>>('/api/v1/user/profile', value.token);
-  assertCurrent(value);
-  const user = profile.data || profile;
-  if (!Number.isSafeInteger(user.id) || Number(user.id) <= 0) throw new Error('用户接口未返回有效身份信息');
-  if (String(user.id) !== value.userId) {
-    invalidateSub2ApiSession();
-    throw new LoginRequiredError('登录身份不匹配，请从控制台重新进入');
+export async function initializeSub2ApiSession(): Promise<Sub2ApiSession> {
+  resetSession();
+  const { signal } = controller;
+  const host = readHostLogin();
+  currentLogin = host;
+  const profile = await requestJson<{ data?: Sub2ApiUser } & Partial<Sub2ApiUser>>('/api/v1/user/profile', host.token, signal);
+  signal.throwIfAborted();
+  const user = profile?.data ?? profile;
+  if (!Number.isSafeInteger(user?.id) || Number(user.id) <= 0) throw new Error('用户接口未返回有效身份信息');
+  const login = { token: host.token, userId: user.id };
+  if ((host.userId !== undefined && host.userId !== user.id) || !matchesHost(login)) {
+    throw new LoginRequiredError('登录身份不匹配，请返回 TokenHub 确认账号');
   }
 
+  currentLogin = login;
   const keys: Sub2ApiKeyOption[] = [];
   for (let page = 1; ; page++) {
-    const payload = await requestJson<{ data?: KeyRecord[] | { items?: KeyRecord[]; total?: number } }>('/api/v1/keys?page=' + page + '&page_size=100', value.token);
-    assertCurrent(value);
+    const payload = await requestJson<{ data?: KeyRecord[] | { items?: KeyRecord[]; total?: number } }>('/api/v1/keys?page=' + page + '&page_size=100', login.token, signal);
+    assertCurrent(login, signal);
     const raw = Array.isArray(payload.data) ? payload.data : payload.data?.items;
     if (!Array.isArray(raw)) throw new Error('Key 列表接口返回格式不正确');
     for (const key of raw) {
@@ -91,45 +100,35 @@ export async function getSub2ApiSession(): Promise<Sub2ApiSession> {
       (typeof payload.data?.total === 'number' && page * 100 >= payload.data.total)) break;
     if (page >= 100) throw new Error('Key 列表分页异常，请联系管理员');
   }
-  verifiedSession = { authenticated: true, user: user as Sub2ApiUser, keys };
+  verifiedSession = { user: user as Sub2ApiUser, keys, signal };
   return verifiedSession;
 }
 
-export function initializeSub2ApiSession(): Promise<Sub2ApiSession> {
-  if (!initialization) {
-    initialization = Promise.resolve().then(() => {
-      takeUrlCredentials();
-      return getSub2ApiSession();
-    }).catch((error: unknown) => {
-      initialization = null;
-      throw error;
-    });
-  }
-  return initialization;
+function currentSession() {
+  if (!currentLogin || !verifiedSession) throw new LoginRequiredError();
+  assertCurrent(currentLogin, verifiedSession.signal);
+  return { login: currentLogin, session: verifiedSession };
 }
 
 export async function getSub2ApiKey(keyId: number, userId?: number): Promise<string> {
-  const value = readCredentials();
-  if (!value || !verifiedSession?.authenticated) throw new LoginRequiredError();
-  assertCurrent(value);
-  if (userId !== undefined && verifiedSession.user?.id !== userId) throw new LoginRequiredError('登录用户已变更，请刷新页面');
-  if (!verifiedSession.keys?.some((key) => key.id === keyId)) throw new Error('请选择当前账号的有效 API Key');
-  const payload = await requestJson<{ data?: KeyRecord }>('/api/v1/keys/' + encodeURIComponent(keyId), value.token);
-  assertCurrent(value);
+  const { login, session } = currentSession();
+  if (userId !== undefined && session.user.id !== userId) throw new LoginRequiredError('登录用户已变更，请刷新页面');
+  if (!session.keys.some((key) => key.id === keyId)) throw new Error('请选择当前账号的有效 API Key');
+  const payload = await requestJson<{ data?: KeyRecord }>('/api/v1/keys/' + encodeURIComponent(keyId), login.token, session.signal);
+  assertCurrent(login, session.signal);
   const key = payload.data;
   if (!key?.key || (key.status && key.status !== 'active')) throw new Error('所选 API Key 不可用，请重新选择');
-  if ((key.id !== undefined && key.id !== keyId) || (key.user_id !== undefined && String(key.user_id) !== value.userId)) {
+  if ((key.id !== undefined && key.id !== keyId) || (key.user_id !== undefined && key.user_id !== session.user.id)) {
     throw new Error('API Key 与当前用户不匹配');
   }
   return key.key;
 }
 
 export async function getSub2ApiModels(keyId: number): Promise<Sub2ApiModelOption[]> {
-  const value = readCredentials();
-  const key = await getSub2ApiKey(keyId);
-  const result = await requestJson<{ data?: Sub2ApiModelOption[] }>('/v1/models', key, false);
-  if (!value) throw new LoginRequiredError();
-  assertCurrent(value);
+  const { login, session } = currentSession();
+  const key = await getSub2ApiKey(keyId, session.user.id);
+  const result = await requestJson<{ data?: Sub2ApiModelOption[] }>('/v1/models', key, session.signal, false);
+  assertCurrent(login, session.signal);
   if (!Array.isArray(result.data)) throw new Error('模型接口返回格式不正确');
   return result.data;
 }

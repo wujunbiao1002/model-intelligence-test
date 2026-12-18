@@ -4,7 +4,7 @@
 
 ## 0. 前置条件
 
-- 一个已经运行的 sub2api，对外域名为 `your-domain.com`，前端会请求同域的 `/api/v1/*` 和 `/v1/*`，所以本站必须挂在同一域名的 `/model-intelligence-test/` 下
+- 一个已经运行的 sub2api，对外域名为 `your-domain.com`，前端会请求同域的 `/api/v1/*` 和 `/v1/*`，所以本站必须挂在相同协议、域名和端口下的 `/model-intelligence-test/` 下
 - nginx（下文以 Docker 运行，宿主机 `/data/docker-server/nginx/html` 挂载为容器内 `/usr/share/nginx/html`）
 - 服务器装有 Docker，用于运行检测脚本；本地打包需要 Node.js 20+
 - 每个检测分组准备一个 sub2api 系统 Key
@@ -72,8 +72,7 @@ docker exec <nginx 容器名> nginx -s reload
 要点：
 
 - `/model-intelligence-test/data/` 必须单独配置 `no-store`，否则浏览器会缓存旧的检测结果
-- `/model-intelligence-test` 不带斜杠时 302 跳转并保留查询参数，否则单点登录的 `?user_id=&token=` 会丢失
-- 在 sub2api 的跳转/菜单里把链接指向 `https://your-domain.com/model-intelligence-test/`，并带上 `user_id` 和 `token` 参数
+- 在 sub2api 菜单里直接填写 `/model-intelligence-test/`，省略登录参数。页面读取同源 `localStorage` 的 `auth_token`，用 `/api/v1/user/profile` 验证身份，并核对可用的 `auth_user.id`。
 
 ## 3. 更新检测脚本
 
@@ -257,7 +256,7 @@ tail -f /data/docker-server/model-intelligence-test/log.log
 
 ## 9. 本地预览（开发用）
 
-`next dev`（3000 端口）不转发 `/api/v1` 和 `/v1`，验证登录和测试功能用带代理的预览：
+`next dev`（3000 端口）不转发 `/api/v1` 和 `/v1`，需要代理 API 时可用带代理的预览：
 
 ```bash
 npm run build
@@ -267,6 +266,6 @@ UPSTREAM=https://your-domain.com npm run preview     # http://127.0.0.1:3210/mod
 
 `UPSTREAM` 是 sub2api 的源地址（不带 `/v1`），不设置会直接报错退出。端口被占用时自动顺延，也可以用 `npm run preview -- --port 4000` 指定。
 
-把 sub2api 的登录链接换成 `127.0.0.1:3210` 打开，例如 `http://127.0.0.1:3210/model-intelligence-test/?user_id=1&token=<token>`。改了前端要重新 `npm run build`。
+直接打开 `http://127.0.0.1:3210/model-intelligence-test/` 预览。API 代理只负责转发请求，本地地址与线上主站各自使用独立的 `localStorage`。联调登录时，将构建产物挂在测试主站同源的 `/model-intelligence-test/` 下，登录该主站后打开“我的测试”。改了前端需要重新 `npm run build`。
 
 本地检测数据用 `npm run monitor:local` 生成：读取 `monitor/config.json`，结果写到 `public/data/`，一轮会真实调用模型，需要几分钟。

@@ -23,13 +23,13 @@
                                           └────────────────────────────────────┘
 ```
 
-前端会直接请求同域的 `/api/v1/user/profile`、`/api/v1/keys`、`/v1/models`、`/v1/chat/completions`，所以**必须和 sub2api 部署在同一个域名下**，路径为 `/model-intelligence-test/`。
+前端会直接请求同域的 `/api/v1/user/profile`、`/api/v1/keys`、`/v1/models`、`/v1/chat/completions`，所以**必须与 sub2api 同源部署（协议、域名和端口一致）**，路径为 `/model-intelligence-test/`。
 
 ## 技术栈
 
 - **前端**：Next.js 16（静态导出）、React 19、Tailwind CSS 4
 - **定时脚本**：Node.js 18.3+ ESM，只用内置模块，无第三方依赖
-- **单点登录**：复用 sub2api 的 `?user_id=&token=` 跳转参数，读取后立即从地址栏清除
+- **单点登录**：从同源 `localStorage` 读取 `auth_token`，通过 `/api/v1/user/profile` 验证身份，存在 `auth_user.id` 时同时核对账号
 - **部署**：nginx 托管静态文件，cron + Docker（`node:22-alpine`）运行检测脚本
 
 ## 快速开始
@@ -47,7 +47,7 @@ cp monitor/config.example.json monitor/config.json
 # 2. 跑一轮检测，结果写到 public/data/（会真实调用模型，需要几分钟）
 npm run monitor:local
 
-# 3. 构建并本地预览，登录和 API 请求转发到你的 sub2api
+# 3. 构建并本地预览，API 请求转发到你的 sub2api
 npm run build
 UPSTREAM=https://your-sub2api.example.com npm run preview
 # 打开 http://127.0.0.1:3210/model-intelligence-test/
@@ -55,7 +55,7 @@ UPSTREAM=https://your-sub2api.example.com npm run preview
 
 Windows PowerShell 下设置环境变量用 `$env:UPSTREAM="https://your-sub2api.example.com"; npm run preview`。
 
-只看前端界面可以用 `npm run dev`（3000 端口），但它不转发 `/api/v1` 和 `/v1`，登录和测试功能无法使用。
+`npm run dev`（3000 端口）可预览界面。`npm run preview` 提供 API 代理。本地地址和线上站点的登录存储相互独立，验证单点登录需将页面挂在已登录的 sub2api 同源路径下。
 
 ## 常用命令
 
@@ -63,7 +63,7 @@ Windows PowerShell 下设置环境变量用 `$env:UPSTREAM="https://your-sub2api
 |---|---|
 | `npm run dev` | Next.js 开发服务器（不含 API 转发） |
 | `npm run build` | 构建静态文件到 `out/` |
-| `npm run preview` | 本地预览 `out/`，按环境变量 `UPSTREAM` 转发登录和 API |
+| `npm run preview` | 本地预览 `out/`，按环境变量 `UPSTREAM` 转发 API |
 | `npm run monitor:local` | 读取 `monitor/config.json` 跑一轮检测，结果写到 `public/data/` |
 | `npm test` | 定时脚本单元测试 |
 | `npm run typecheck` / `npm run lint` | 类型检查 / ESLint |
@@ -112,7 +112,7 @@ npm run release
 ## 安全说明
 
 - 系统 API Key 只存在服务器的 `monitor/config.json` 里。该文件已被 `.gitignore` 忽略，也不会打进发布包；`status.json` 不含 Key，错误信息中的 Key 会被打码。
-- “我的测试”使用用户自己的 Key，由 sub2api 登录态按需拉取。登录参数读取后立即从地址栏清除，登录 token 保存在 `sessionStorage`，关闭标签页即失效。
+- 打开“我的测试”时才验证登录并拉取当前账号的 Key。登录凭据由主站管理。旧链接中的 `token` 和 `user_id` 会从地址栏移除，主站切换账号或退出时会取消旧会话的请求。
 - 模型生成的 SVG/HTML 在 `sandbox` iframe 中渲染，CSP 阻断所有网络请求。
 - 用户作品只保存在浏览器 IndexedDB，不上传服务器。
 

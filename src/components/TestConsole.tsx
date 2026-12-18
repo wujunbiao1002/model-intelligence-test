@@ -28,7 +28,7 @@ export default function TestConsole() {
   const [viewing, setViewing] = useState<WorkRecord | null>(null);
 
   useEffect(() => {
-    if (!keyId || !session.authenticated) return;
+    if (!keyId) return;
     let cancelled = false;
     getSub2ApiModels(keyId).then((list) => {
       if (!cancelled) {
@@ -38,7 +38,7 @@ export default function TestConsole() {
       }
     }).catch(() => { if (!cancelled) setModels([]); });
     return () => { cancelled = true; };
-  }, [keyId, session.authenticated]);
+  }, [keyId, session]);
 
   useEffect(() => {
     if (!session.user?.id) return;
@@ -62,9 +62,10 @@ export default function TestConsole() {
         model,
         effort,
         prompt: prompt.trim(),
-        signal: ctrl.signal,
+        signal: AbortSignal.any([ctrl.signal, session.signal]),
         onDelta: (state) => setStatus(`生成中... ${state.content.length} 字符`),
       });
+      session.signal.throwIfAborted();
       if (!testResult.artifact) throw new Error('回复中没有找到 SVG 或 HTML 作品');
       const record: WorkRecord = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,

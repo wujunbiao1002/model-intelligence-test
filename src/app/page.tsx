@@ -5,14 +5,12 @@ import { Activity, FlaskConical } from 'lucide-react';
 import AuthInitializer from '@/components/AuthInitializer';
 import StatusPanel from '@/components/StatusPanel';
 import TestConsole from '@/components/TestConsole';
-import { initializeSub2ApiSession } from '@/lib/sub2api-client';
+import { discardLegacyLogin } from '@/lib/url-auth';
 
 export default function HomePage() {
   const [tab, setTab] = useState<'status' | 'test'>('status');
 
-  // System results are public; only "我的测试" needs login. Consume the SSO link right away so the
-  // token leaves the address bar even if the visitor never opens the test tab.
-  useEffect(() => { initializeSub2ApiSession().catch(() => {}); }, []);
+  useEffect(discardLegacyLogin, []);
 
   return (
     <div className="min-h-screen bg-background">
